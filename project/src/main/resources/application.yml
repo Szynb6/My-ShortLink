@@ -1,0 +1,6 @@
+spring:
+  application:
+    name: short-link-project
+
+server:
+  port: 8001
