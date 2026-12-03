@@ -7,7 +7,7 @@
     <groupId>com.myshortlink</groupId>
     <artifactId>my-shortlink</artifactId>
     <version>0.1.0-SNAPSHOT</version>
-    <packaging>pom</packaging>
+    <packaging>jar</packaging>
     <name>My ShortLink</name>
 
     <properties>
