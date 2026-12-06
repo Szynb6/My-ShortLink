@@ -1,0 +1,41 @@
+spring:
+  application:
+    name: short-link-admin
+  datasource:
+    url: ${SHORT_LINK_ADMIN_DB_URL:jdbc:mysql://127.0.0.1:3306/shortlink?serverTimezone=Asia/Shanghai}
+    username: ${SHORT_LINK_ADMIN_DB_USERNAME:root}
+    password: ${SHORT_LINK_ADMIN_DB_PASSWORD:sjd222718}
+    driver-class-name: com.mysql.cj.jdbc.Driver
+  flyway:
+    locations: classpath:db/admin-migration
+    check-location: false
+    table: flyway_schema_history_admin
+    baseline-on-migrate: true
+    baseline-version: 0
+  data:
+    redis:
+      host: ${SHORT_LINK_REDIS_HOST:127.0.0.1}
+      port: ${SHORT_LINK_REDIS_PORT:6379}
+      password: ${SHORT_LINK_REDIS_PASSWORD:123456}
+  cloud:
+    openfeign:
+      client:
+        config:
+          default:
+            connectTimeout: 3000
+            readTimeout: 5000
+
+short-link:
+  project-uri: ${SHORT_LINK_PROJECT_URI:http://127.0.0.1:8001}
+  group:
+    max-num: ${SHORT_LINK_GROUP_MAX_NUM:20}
+
+server:
+  port: 8002
+
+mybatis-plus:
+  configuration:
+    map-underscore-to-camel-case: true
+  global-config:
+    db-config:
+      id-type: auto

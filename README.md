@@ -10,7 +10,7 @@
 
 ## 项目结构
 
-本项目按微服务架构复刻。根 `pom.xml` 聚合各模块并统一管理 Java 和 Spring Boot 版本。当前可独立启动的 `project` 将承载短链创建、编辑、跳转和统计。后续加入 `admin` 处理用户、分组和后台入口，再接入 `gateway` 提供统一路由和通用鉴权。
+本项目按微服务架构复刻。根 `pom.xml` 聚合 `project`、`admin` 和 `gateway`，并统一管理 Java 和 Spring Boot 版本。`project` 承载短链核心业务，`admin` 提供用户注册、登录和信息管理接口，`gateway` 提供直连路由与鉴权。
 
 ```text
 D:\Java\My_ShortLink
@@ -43,11 +43,22 @@ D:\Java\My_ShortLink
 
 Linux 或 macOS 使用 `./mvnw -B clean verify`。
 
-在项目根目录启动 `project`。
+准备一个空的 MySQL 数据库和可执行建表操作的账号。以下示例使用本机的 `shortlink_project` 数据库。在项目根目录设置连接信息并启动 `project`。
 
 ```powershell
+$env:SPRING_DATASOURCE_URL = 'jdbc:mysql://127.0.0.1:3306/shortlink_project'
+$env:SPRING_DATASOURCE_USERNAME = '你的 MySQL 用户名'
+$env:SPRING_DATASOURCE_PASSWORD = '你的 MySQL 密码'
+$env:SHORT_LINK_REDIS_ADDRESS = 'redis://127.0.0.1:6379'
+$env:SHORT_LINK_REDIS_PASSWORD = '你的 Redis 密码'
 .\mvnw.cmd -pl project spring-boot:run
 ```
+
+短码创建需要 Redis 布隆过滤器。Redis 无密码时可省略密码环境变量。过滤器参考原项目配置，预期容量为 1 亿、误判率为 0.001，按位图估算约需 171 MiB，实际内存取决于数据和 Redis 实现。已有数据库记录不会自动回填到过滤器，短码唯一索引仍会阻止重复写入。
+
+`admin` 默认监听 8002，需预先准备独立的 `shortlink_admin` 数据库，并通过 `SHORT_LINK_ADMIN_DB_URL`、`SHORT_LINK_ADMIN_DB_USERNAME`、`SHORT_LINK_ADMIN_DB_PASSWORD` 和 `SHORT_LINK_REDIS_*` 环境变量提供连接信息。启动命令为 `.\mvnw.cmd -pl admin spring-boot:run`，健康检查地址为 `http://localhost:8002/actuator/health`。网关默认将 `/api/short-link/admin/**` 转发至该服务。`POST /api/short-link/admin/v1/user` 创建用户，`GET /api/short-link/admin/v1/user/has-username?username=...` 返回是否可注册。密码以 BCrypt 哈希保存；`POST /api/short-link/admin/v1/user/login` 校验密码并生成登录信息。
+
+首次连接空库时，Flyway 会执行 `project/src/main/resources/db/migration/V1__create_short_link.sql`，并在 `flyway_schema_history` 中记录结果。健康检查自动化测试使用独立的测试配置，可直接用 `verify` 运行。
 
 服务启动后，在另一个终端请求健康接口，预期返回 HTTP 200，JSON 的 `status` 字段为 `UP`。
 
@@ -55,7 +66,19 @@ Linux 或 macOS 使用 `./mvnw -B clean verify`。
 curl.exe -i http://localhost:8001/actuator/health
 ```
 
+分组接口沿用 `/api/short-link/admin/v1/group`，支持新增、查询、修改、删除和 `POST /sort` 排序，调用时携带登录取得的 `username` 和 `token` 请求头。分组列表通过 `SHORT_LINK_PROJECT_URI` 指定的 `project` 服务查询短链数量。接口细节见 [参考接口文档](reference_api_docs.md)。
+
 ## 开发与验收
+
+当前可通过 `POST /api/short-link/v1/create` 创建短链，JSON 请求包含 `originUrl` 和 `gid`。成功时返回 `code` 为 `0`，`data` 中包含 `shortUri`、`originUrl` 和 `gid`。例如：
+
+```json
+{"originUrl":"https://example.com/path","gid":"demo"}
+```
+
+目前返回的是短码，跳转接口和短链域名尚未配置。有效期、描述等字段暂不支持。业务接口成功、参数错误和服务异常统一返回 HTTP 200 和包含 `code`、`message`、`data`、`requestId`、`success` 的 Result。调用方根据 `code` 判断结果，`0` 表示成功，`A000001` 表示请求错误，`B000001` 表示服务异常。当前未接入请求 ID，`requestId` 为 null。
+
+通过网关访问业务接口时，缺少或无效的登录凭证也返回 HTTP 200，`code` 为 `A000001`，`message` 为 `Token validation error`。
 
 1. 每项需求写明目标、验收条件和参考行为。兼容原项目的接口时，记录请求、响应和关键边界。
 2. 提交信息写清任务号和意图，例如 `feat: [SL-001] 启动短链核心服务`。

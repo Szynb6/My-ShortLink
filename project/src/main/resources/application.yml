@@ -1,6 +1,34 @@
 spring:
   application:
     name: short-link-project
+  datasource:
+    url: jdbc:mysql://127.0.0.1:3306/shortlink?useUnicode=true&characterEncoding=utf-8&serverTimezone=Asia/Shanghai&allowPublicKeyRetrieval=true
+    username: root
+    password: sjd222718
+    driver-class-name: com.mysql.cj.jdbc.Driver
 
 server:
   port: 8001
+  tomcat:
+    use-relative-redirects: true
+
+mybatis-plus:
+  configuration:
+    map-underscore-to-camel-case: true
+  global-config:
+    db-config:
+      id-type: auto
+
+short-link:
+  public-base-url: ${SHORT_LINK_PUBLIC_BASE_URL:http://127.0.0.1:8000}
+  redirect:
+    local-cache:
+      maximum-size: ${SHORT_LINK_REDIRECT_LOCAL_CACHE_MAX_SIZE:10000}
+      ttl: ${SHORT_LINK_REDIRECT_LOCAL_CACHE_TTL:2s}
+  redis:
+    address: ${SHORT_LINK_REDIS_ADDRESS:redis://127.0.0.1:6379}
+    password: ${SHORT_LINK_REDIS_PASSWORD:123456}
+  bloom-filter:
+    name: my-shortlink:short-uri-create
+    expected-insertions: 100000000
+    false-probability: 0.001

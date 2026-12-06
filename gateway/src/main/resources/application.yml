@@ -1,0 +1,38 @@
+spring:
+  application:
+    name: short-link-gateway
+  data:
+    redis:
+      host: ${SHORT_LINK_REDIS_HOST:127.0.0.1}
+      port: ${SHORT_LINK_REDIS_PORT:6379}
+      password: ${SHORT_LINK_REDIS_PASSWORD:123456}
+  cloud:
+    gateway:
+      server:
+        webflux:
+          routes:
+            - id: short-link-admin
+              order: -1
+              uri: ${SHORT_LINK_ADMIN_URI:http://127.0.0.1:8002}
+              predicates:
+                - Path=/api/short-link/admin/**
+              filters:
+                - name: TokenValidate
+                  args:
+                    whitePathList:
+                      - /api/short-link/admin/v1/user/login
+                      - /api/short-link/admin/v1/user/has-username
+            - id: short-link-project
+              uri: ${SHORT_LINK_PROJECT_URI:http://127.0.0.1:8001}
+              predicates:
+                - Path=/api/short-link/**
+              filters:
+                - name: TokenValidate
+            - id: short-link-redirect
+              uri: ${SHORT_LINK_PROJECT_URI:http://127.0.0.1:8001}
+              predicates:
+                - Method=GET,HEAD
+                - 'Path=/{shortUri:[0-9A-Za-z]+},/page/notfound'
+
+server:
+  port: 8000
