@@ -9,9 +9,7 @@ import jakarta.annotation.PostConstruct;
 import jakarta.annotation.PreDestroy;
 import lombok.extern.slf4j.Slf4j;
 import org.redisson.api.RBloomFilter;
-import org.redisson.api.RBucket;
 import org.redisson.api.RLock;
-import org.redisson.api.RScript;
 import org.redisson.api.RTopic;
 import org.redisson.api.RedissonClient;
 import org.redisson.client.RedisException;
@@ -20,6 +18,8 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.context.event.ApplicationReadyEvent;
 import org.springframework.context.event.EventListener;
 import org.springframework.dao.DataAccessException;
+import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.data.redis.core.script.RedisScript;
 import org.springframework.stereotype.Component;
 
 import java.net.URI;
@@ -39,44 +39,60 @@ public class ShortLinkRedirectCache {
     private static final String LOCK_PREFIX = "my-shortlink:redirect-lock:";
     private static final String INVALIDATION_CHANNEL = "my-shortlink:redirect:invalidate";
     private static final String MISSING = "-";
+    private static final long REDIS_NO_EXPIRATION = -1;
     private static final String BLOOM_SENTINEL = "_redirect_bloom_ready_";
     private static final Duration PERMANENT_TTL = Duration.ofDays(30);
     private static final Duration MISSING_TTL = Duration.ofMinutes(30);
     private static final ZoneId BUSINESS_ZONE = ZoneId.of("Asia/Shanghai");
     private static final int BACKFILL_PAGE_SIZE = 500;
-    private static final String READ_VALUE_AND_TTL = """
+    private static final RedisScript<List> READ_REDIRECT = RedisScript.of("""
             local value = redis.call('GET', KEYS[1])
             if not value then return {} end
-            return {value, redis.call('PTTL', KEYS[1])}
-            """;
+            return {value, redis.call('PTTL', KEYS[1]), redis.call('EXISTS', KEYS[2])}
+            """, List.class);
+    private static final RedisScript<Long> WRITE_REDIRECT = RedisScript.of("""
+            redis.call('SET', KEYS[1], ARGV[1], 'PX', ARGV[2])
+            if ARGV[3] == '1' then
+                redis.call('SET', KEYS[2], '1', 'PX', ARGV[2])
+            else
+                redis.call('DEL', KEYS[2])
+            end
+            return 1
+            """, Long.class);
 
     private final ShortLinkMapper mapper;
     private final RBloomFilter<String> bloomFilter;
     private final RedissonClient redis;
+    private final StringRedisTemplate stringRedisTemplate;
     private final Cache<String, LocalRedirect> localCache;
-    private final long maxLocalTtlNanos;
+    private final long defaultLocalTtlNanos;
     private final RTopic invalidations;
     private Integer invalidationListener;
     private volatile boolean bloomReady;
 
     public ShortLinkRedirectCache(ShortLinkMapper mapper, RBloomFilter<String> bloomFilter, RedissonClient redis,
+                                  StringRedisTemplate stringRedisTemplate,
                                   @Value("${short-link.redirect.local-cache.maximum-size:10000}") long maximumSize,
                                   @Value("${short-link.redirect.local-cache.ttl:2s}") Duration localTtl) {
         this.mapper = mapper;
         this.bloomFilter = bloomFilter;
         this.redis = redis;
-        this.maxLocalTtlNanos = localTtl.toNanos();
+        this.stringRedisTemplate = stringRedisTemplate;
+        this.defaultLocalTtlNanos = localTtl.toNanos();
         this.localCache = Caffeine.newBuilder()
                 .maximumSize(maximumSize)
                 .expireAfter(Expiry.writing((String key, LocalRedirect entry) ->
                         Duration.ofNanos(Math.max(0, entry.expiresAtNanos() - System.nanoTime()))))
                 .build();
+        // 创建一个主题,每一个不同的实例都是订阅相同的主题
         this.invalidations = redis.getTopic(INVALIDATION_CHANNEL, StringCodec.INSTANCE);
     }
 
     @PostConstruct
     public void subscribeToInvalidations() {
+        // 在Bean创建完成之后并完成依赖注入之后执行下方代码
         try {
+            // 为这个主题注册监听器,返回的是当前实例的监听器id
             invalidationListener = invalidations.addListener(String.class,
                     (channel, shortUri) -> localCache.invalidate(shortUri));
         } catch (RedisException exception) {
@@ -86,6 +102,7 @@ public class ShortLinkRedirectCache {
 
     @PreDestroy
     public void unsubscribeFromInvalidations() {
+        // 在Bean销毁之前执行这段代码,销毁监听器
         if (invalidationListener != null) {
             invalidations.removeListener(invalidationListener);
         }
@@ -93,9 +110,11 @@ public class ShortLinkRedirectCache {
 
     @EventListener(ApplicationReadyEvent.class)
     public void backfillBloomFilter() {
+        // 在project应用启动之后执行这段代码
         bloomReady = false;
         try {
             long lastId = 0;
+            // 批量加入短链接到布隆过滤器中,每次500条
             List<ShortLink> page = mapper.findShortUrisAfter(lastId, BACKFILL_PAGE_SIZE);
             while (!page.isEmpty()) {
                 bloomFilter.add(page.stream().map(ShortLink::getShortUri).toList());
@@ -103,7 +122,7 @@ public class ShortLinkRedirectCache {
                 page = mapper.findShortUrisAfter(lastId, BACKFILL_PAGE_SIZE);
             }
             bloomFilter.add(BLOOM_SENTINEL);
-            readyBucket().set("1");
+            stringRedisTemplate.opsForValue().set(readyKey(), "1");
             bloomReady = true;
         } catch (DataAccessException | RedisException exception) {
             log.warn("Short link Bloom backfill failed; redirects will verify misses in MySQL", exception);
@@ -112,15 +131,19 @@ public class ShortLinkRedirectCache {
 
     public Optional<URI> findRedirect(String shortUri) {
         try {
+            // 首先查本地缓存Caffeine,如果本地缓存有的话就直接返回，没有的话就调用readRedis方法从Redis中获取
             LocalRedirect cached = localCache.get(shortUri, this::readRedis);
             if (cached != null) {
+                // redis中有val回填到本地内存中
                 return cached.destination();
             }
+            // redis中也没有val,查询布隆过滤器
             if (bloomReady && !bloomFilter.contains(shortUri)
-                    && readyBucket().isExists() && bloomFilter.contains(BLOOM_SENTINEL)) {
+                    && readRedisValue(() -> Boolean.TRUE.equals(stringRedisTemplate.hasKey(readyKey())))
+                    && bloomFilter.contains(BLOOM_SENTINEL)) {
                 return Optional.empty();
             }
-
+            // 分布式锁+双重检查回填缓存
             return withLock(shortUri, () -> {
                 LocalRedirect rechecked = localCache.get(shortUri, this::readRedis);
                 if (rechecked != null) {
@@ -149,7 +172,7 @@ public class ShortLinkRedirectCache {
     }
 
     void invalidate(String shortUri) {
-        bucket(shortUri).delete();
+        stringRedisTemplate.delete(redirectKeys(shortUri));
         localCache.invalidate(shortUri);
         try {
             invalidations.publish(shortUri);
@@ -164,59 +187,74 @@ public class ShortLinkRedirectCache {
 
     private LocalRedirect readRedis(String shortUri) {
         long startedAt = System.nanoTime();
-        List<Object> result = redis.getScript(StringCodec.INSTANCE).eval(
-                RScript.Mode.READ_ONLY, READ_VALUE_AND_TTL, RScript.ReturnType.LIST, List.of(CACHE_PREFIX + shortUri));
+        // 一次读取跳转值、剩余 TTL 和是否设置了业务到期时间。
+        List<?> result = readRedisValue(() -> stringRedisTemplate.execute(READ_REDIRECT, redirectKeys(shortUri)));
         if (result == null || result.isEmpty()) {
             return null;
         }
         long ttlMillis = ((Number) result.get(1)).longValue();
-        return localEntry((String) result.get(0), ttlMillis, startedAt);
+        boolean customExpiry = ((Number) result.get(2)).longValue() == 1L;
+        return localEntry((String) result.get(0), ttlMillis, customExpiry, startedAt);
+    }
+
+    private <T> T readRedisValue(Supplier<T> operation) {
+        try {
+            return operation.get();
+        } catch (DataAccessException exception) {
+            throw new RedisException("Unable to read redirect data from Redis", exception);
+        }
     }
 
     private Optional<URI> cacheResult(String shortUri, ShortLink link) {
         long startedAt = System.nanoTime();
         CacheEntry entry = toCacheEntry(link);
-        LocalRedirect redirect = localEntry(entry.value(), entry.ttl().toMillis(), startedAt);
+        long ttlMillis = entry.ttl().toMillis();
+        LocalRedirect redirect = localEntry(entry.value(), ttlMillis, entry.customExpiry(), startedAt);
         try {
-            bucket(shortUri).set(entry.value(), entry.ttl());
+            stringRedisTemplate.execute(WRITE_REDIRECT, redirectKeys(shortUri),
+                    entry.value(), Long.toString(ttlMillis), entry.customExpiry() ? "1" : "0");
             localCache.put(shortUri, redirect);
-        } catch (RedisException exception) {
+        } catch (DataAccessException | RedisException exception) {
             log.debug("Unable to store short link redirect cache entry", exception);
         }
         return redirect.destination();
     }
 
-    private LocalRedirect localEntry(String value, long ttlMillis, long startedAt) {
-        long localTtl = Math.max(0, Math.min(maxLocalTtlNanos, TimeUnit.MILLISECONDS.toNanos(ttlMillis)));
+    private LocalRedirect localEntry(String value, long ttlMillis, boolean customExpiry, long startedAt) {
+        long remainingNanos = ttlMillis == REDIS_NO_EXPIRATION
+                ? defaultLocalTtlNanos
+                : TimeUnit.MILLISECONDS.toNanos(Math.max(0, ttlMillis));
+        long localTtl = customExpiry ? remainingNanos : Math.min(defaultLocalTtlNanos, remainingNanos);
         return new LocalRedirect(destination(value), startedAt + localTtl);
     }
 
     private CacheEntry toCacheEntry(ShortLink link) {
         if (link == null) {
-            return new CacheEntry(MISSING, MISSING_TTL);
+            return new CacheEntry(MISSING, MISSING_TTL, false);
         }
         if (link.getValidDate() == null) {
-            return new CacheEntry(link.getOriginUrl(), PERMANENT_TTL);
+            return new CacheEntry(link.getOriginUrl(), PERMANENT_TTL, false);
         }
         Duration remaining = Duration.between(Instant.now(), link.getValidDate().atZone(BUSINESS_ZONE).toInstant());
         return remaining.toMillis() > 0
-                ? new CacheEntry(link.getOriginUrl(), remaining)
-                : new CacheEntry(MISSING, MISSING_TTL);
+                ? new CacheEntry(link.getOriginUrl(), remaining, true)
+                : new CacheEntry(MISSING, MISSING_TTL, false);
     }
 
     private Optional<URI> destination(String value) {
         return MISSING.equals(value) ? Optional.empty() : Optional.of(URI.create(value));
     }
 
-    private RBucket<String> bucket(String shortUri) {
-        return redis.getBucket(CACHE_PREFIX + shortUri, StringCodec.INSTANCE);
+    private List<String> redirectKeys(String shortUri) {
+        String key = CACHE_PREFIX + shortUri;
+        return List.of(key, key + ":custom-expiry");
     }
 
-    private RBucket<String> readyBucket() {
-        return redis.getBucket(bloomFilter.getName() + ":redirect-ready", StringCodec.INSTANCE);
+    private String readyKey() {
+        return bloomFilter.getName() + ":redirect-ready";
     }
 
-    private record CacheEntry(String value, Duration ttl) {
+    private record CacheEntry(String value, Duration ttl, boolean customExpiry) {
     }
 
     private record LocalRedirect(Optional<URI> destination, long expiresAtNanos) {

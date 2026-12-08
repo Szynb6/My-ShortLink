@@ -17,11 +17,24 @@ public interface ShortLinkMapper extends BaseMapper<ShortLink> {
     @Select("""
             SELECT id, short_uri, origin_url, gid, created_type, valid_date_type, valid_date, description, created_at
             FROM short_link
-            WHERE gid = #{gid}
+            WHERE gid = #{gid} AND status = 0
             ORDER BY created_at DESC, id DESC
             LIMIT #{size} OFFSET #{offset}
             """)
     List<ShortLink> findPageByGid(@Param("gid") String gid, @Param("size") int size, @Param("offset") long offset);
+
+    @Select("""
+            <script>
+            SELECT id, short_uri, origin_url, gid, created_type, valid_date_type, valid_date, description, created_at
+            FROM short_link
+            WHERE status = 1 AND gid IN
+            <foreach collection="gids" item="gid" open="(" separator="," close=")">#{gid}</foreach>
+            ORDER BY recycled_at, id
+            LIMIT #{size} OFFSET #{offset}
+            </script>
+            """)
+    List<ShortLink> findRecycleBinPage(@Param("gids") List<String> gids, @Param("size") int size,
+                                       @Param("offset") long offset);
 
     @Select("""
             SELECT id, short_uri
@@ -39,6 +52,7 @@ public interface ShortLinkMapper extends BaseMapper<ShortLink> {
         List<Map<String, Object>> rows = selectMaps(Wrappers.<ShortLink>query()
                 .select("LOWER(gid) AS gid", "COUNT(*) AS linkCount")
                 .in("gid", gids)
+                .eq("status", ShortLink.ACTIVE)
                 .groupBy("LOWER(gid)"));
         Map<String, Long> counts = new HashMap<>();
         for (Map<String, Object> row : rows) {
@@ -49,7 +63,14 @@ public interface ShortLinkMapper extends BaseMapper<ShortLink> {
 
     default Optional<ShortLink> findByShortUri(String shortUri) {
         ShortLink shortLink = selectOne(Wrappers.lambdaQuery(ShortLink.class)
-                .eq(ShortLink::getShortUri, shortUri));
+                .eq(ShortLink::getShortUri, shortUri)
+                .eq(ShortLink::getStatus, ShortLink.ACTIVE));
         return Optional.ofNullable(shortLink);
+    }
+
+    default long countNonDeletedByGid(String gid) {
+        return selectCount(Wrappers.lambdaQuery(ShortLink.class)
+                .eq(ShortLink::getGid, gid)
+                .in(ShortLink::getStatus, ShortLink.ACTIVE, ShortLink.RECYCLED));
     }
 }

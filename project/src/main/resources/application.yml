@@ -11,6 +11,7 @@ server:
   port: 8001
   tomcat:
     use-relative-redirects: true
+    max-keep-alive-requests: ${SERVER_TOMCAT_MAX_KEEP_ALIVE_REQUESTS:10000}
 
 mybatis-plus:
   configuration:

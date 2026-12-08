@@ -32,15 +32,16 @@
 - 目标架构由 `project`、`admin`、`gateway` 三个可独立运行的应用组成。当前 Maven 父工程已登记三个应用。
 - `project` 负责短链创建、编辑、跳转和统计。`admin` 负责用户、分组和后台管理入口。`gateway` 负责统一路由及通用鉴权。后续按功能逐步接入。
 - 当前技术基线为 Java 17、Spring Boot 4.0.10、Spring Cloud 2025.1.1、MyBatis-Plus 3.5.17、MySQL 和 Flyway。使用 Maven Wrapper，根 POM 统一管理版本。增加或升级依赖前核对兼容性。
-- `project` 已实现短链创建、按短码跳转和服务间批量计数、分页、修改。跳转依次读取 Caffeine 本地缓存和 Redis，缓存未命中时通过布隆过滤器和短码锁控制 MySQL 回源。公开地址由 `SHORT_LINK_PUBLIC_BASE_URL` 配置，缺失或已失效的短链以 302 跳转至 `/page/notfound`。
-- `admin` 默认端口 8002，已通过 `UserTransmitFilter`/`UserContext` 获取用户上下文，实现用户和分组接口，以及后台短链创建、分页和修改。`admin` 校验分组归属，通过 OpenFeign 直连 `project` 执行短链业务和批量计数。
+- `project` 已实现短链单条创建、批量创建、按短码跳转和服务间批量计数、分页、修改及回收站状态管理。跳转依次读取 Caffeine 本地缓存和 Redis，缓存未命中时通过布隆过滤器和短码锁控制 MySQL 回源。公开地址由 `SHORT_LINK_PUBLIC_BASE_URL` 配置，缺失、已过期、已回收或已删除的短链以 302 跳转至 `/page/notfound`。
+- `admin` 默认端口 8002，已通过 `UserTransmitFilter`/`UserContext` 获取用户上下文，实现用户和分组接口，以及后台短链单条创建、批量创建、分页、修改和回收站四个接口。`admin` 校验分组归属，通过 OpenFeign 直连 `project` 执行短链业务和批量计数。批量创建结果由 `admin` 生成 Excel 下载。
 - `gateway` 默认端口 8000，对 `/api/short-link/**` 和优先匹配的 `/api/short-link/admin/**` 应用 `TokenValidate`，公开短码路径直接转发至 `project`。Nacos 服务发现尚待接入。
+- `console-vue` 为 Vue 3 + Vite 管理控制台前端（默认端口 `5173`），通过 Vite 代理将 `/api` 请求转发至网关（默认 `http://127.0.0.1:8000`，可通过 `VITE_GATEWAY_TARGET` 覆盖），覆盖用户注册/登录/资料管理、分组管理/排序、短链单条/批量创建（Excel 下载）、分页、编辑与回收站全流程联调。
 - 当前创建 Service 使用 `SecureRandom` 生成固定 6 位 Base62 随机短码和 Redis 布隆过滤器，并通过数据库唯一索引及冲突重试兜底。`project` 启动时按主键分批回填已有短码，回填完成后跳转可通过布隆过滤器筛掉未命中的短码。参考项目使用 URL 加 UUID、MurmurHash、Base62、按完整短链记录过滤器且插入冲突时直接抛异常。
 - `common` 是可按需加入的共享 JAR，不是独立运行的服务。只共享多个模块确实需要且语义一致的内容。
 
 ## 数据和环境
 
-- `project` 数据库迁移位于 `project/src/main/resources/db/migration`，V2 增加分组计数索引，V3 增加创建类型、有效期、描述与分页索引。`admin` 配置使用独立数据库、`classpath:db/admin-migration` 和独立历史表，V1 创建 `t_user`，V2 创建 `t_group`。已经用于持久或共享数据库的 Flyway 版本迁移保持原样，表结构变化通过新增版本脚本完成。
+- `project` 数据库迁移位于 `project/src/main/resources/db/migration`，V2 增加分组计数索引，V3 增加创建类型、有效期、描述与分页索引，V4 增加短链状态和回收时间并更新分组分页索引。`admin` 配置使用独立数据库、`classpath:db/admin-migration` 和独立历史表，V1 创建 `t_user`，V2 创建 `t_group`。已经用于持久或共享数据库的 Flyway 版本迁移保持原样，表结构变化通过新增版本脚本完成。
 - 用户注册密码以 BCrypt 哈希保存，登录功能必须使用同一算法验证。参考项目直接按密码字段查询，属于已知实现差异。
 - 当前 `short_link` 为单表，`short_uri` 有区分大小写的唯一索引，`id` 使用数据库自增。修改表结构时考虑已有数据、唯一性和新旧代码兼容。
 - 中间件部署配置及本地数据可能存在于工作区。不要把容器运行状态或连接配置当作长期不变的事实，操作前检查当前环境。

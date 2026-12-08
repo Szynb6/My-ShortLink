@@ -14,6 +14,10 @@ import java.time.LocalDateTime;
 @Setter
 public class ShortLink {
 
+    public static final int ACTIVE = 0;
+    public static final int RECYCLED = 1;
+    public static final int DELETED = 2;
+
     @TableId
     private Long id;
 
@@ -24,6 +28,8 @@ public class ShortLink {
     private Integer validDateType;
     private LocalDateTime validDate;
     private String description;
+    private Integer status;
+    private LocalDateTime recycledAt;
 
     @TableField(insertStrategy = FieldStrategy.NEVER, updateStrategy = FieldStrategy.NEVER)
     private LocalDateTime createdAt;

@@ -7,6 +7,7 @@ import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.mockito.Answers;
 import org.redisson.api.RBloomFilter;
 import org.redisson.api.RedissonClient;
+import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
@@ -39,6 +40,8 @@ class ShortLinkGroupCountIntegrationTest {
     private RBloomFilter<String> shortUriBloomFilter;
     @MockitoBean(answers = Answers.RETURNS_DEEP_STUBS)
     private RedissonClient redissonClient;
+    @MockitoBean(answers = Answers.RETURNS_DEEP_STUBS)
+    private StringRedisTemplate stringRedisTemplate;
     private final HttpClient http = HttpClient.newHttpClient();
 
     @DynamicPropertySource
@@ -54,10 +57,16 @@ class ShortLinkGroupCountIntegrationTest {
         String group = "Ab" + unique.substring(0, 14);
         insertLink(unique.substring(0, 8), group);
         insertLink(unique.substring(8, 16), group);
-        insertLink(unique.substring(16, 24), "Z" + group);
+        insertLinkWithStatus(unique.substring(16, 24), group, 1);
+        insertLinkWithStatus(unique.substring(24, 32), group, 2);
+        insertLink("Z" + unique.substring(0, 7), "Z" + group);
         assertThat(count("[\"" + group + "\",\"missing-" + unique.substring(0, 8) + "\"]"))
                 .containsExactlyEntriesOf(Map.of(group.toLowerCase(Locale.ROOT), 2));
         assertThat(count("[]")).isEmpty();
+        assertThat(result(send("GET", "/internal/groups/" + group + "/non-deleted-count", null), "0")
+                .<Integer>read("$.data")).isEqualTo(3);
+        assertThat(result(send("GET", "/internal/groups/missing/non-deleted-count", null), "0")
+                .<Integer>read("$.data")).isZero();
     }
 
     @Test
@@ -106,8 +115,9 @@ class ShortLinkGroupCountIntegrationTest {
                 {"fullShortUrl":"%s","originGid":"%s","gid":"%s","originUrl":"https://example.com/changed",
                  "validDateType":1,"validDate":"2000-01-01 00:00:00","describe":"moved"}
                 """;
-        result(send("POST", updatePath, move.formatted(fullShortUrl, target, source)), "A000001");
-        result(send("POST", updatePath, move.formatted(fullShortUrl, source, target)), "0");
+        result(send("POST", updatePath, move.formatted(fullShortUrl, source, target)), "A000001");
+        result(send("PUT", updatePath, move.formatted(fullShortUrl, target, source)), "A000001");
+        result(send("PUT", updatePath, move.formatted(fullShortUrl, source, target)), "0");
         var expired = send("GET", "/" + shortUri, null);
         assertThat(expired.statusCode()).isEqualTo(302);
         assertThat(expired.headers().firstValue("Location")).contains("/page/notfound");
@@ -116,7 +126,7 @@ class ShortLinkGroupCountIntegrationTest {
         assertThat(result(send("GET", "/internal/short-links/page?gid=" + target, null), "0")
                 .<String>read("$.data.records[0].describe")).isEqualTo("moved");
 
-        result(send("POST", updatePath, """
+        result(send("PUT", updatePath, """
                 {"shortUri":"%s","originGid":"%s","gid":"%s","originUrl":"https://example.com/changed","validDateType":0}
                 """.formatted(shortUri, target, target)), "0");
         var restored = send("GET", "/" + shortUri, null);
@@ -145,6 +155,11 @@ class ShortLinkGroupCountIntegrationTest {
     private void insertLink(String shortUri, String gid) {
         jdbcTemplate.update("INSERT INTO short_link (short_uri, origin_url, gid) VALUES (?, ?, ?)",
                 shortUri, "https://example.com", gid);
+    }
+
+    private void insertLinkWithStatus(String shortUri, String gid, int status) {
+        jdbcTemplate.update("INSERT INTO short_link (short_uri, origin_url, gid, status) VALUES (?, ?, ?, ?)",
+                shortUri, "https://example.com", gid, status);
     }
 
     private Map<String, Integer> count(String body) throws Exception {

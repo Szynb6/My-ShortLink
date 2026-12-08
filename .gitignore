@@ -1,8 +1,39 @@
+# IDE & Editor
 .idea/
+.vscode/
 *.iml
+
+# Build outputs
 target/
+console-vue/node_modules/
+console-vue/dist/
+console-vue/.vite/
+console-vue/coverage/
+
+# Logs & Diagnostics & Benchmark
 logs/
 *.log
+hs_err_pid*.log
+replay_pid*.log
+*.hprof
+*.jtl
+
+# Local secrets & configs
 .env
 .env.*
 !.env.example
+*.local
+application-local.yml
+application-local.yaml
+application-local.properties
+
+# Local middleware runtime data & isolated test data
+docker/*/data/
+docker/*/logs/
+docker/*/store/
+.codex-admin-mysql-test/
+
+# OS files
+Thumbs.db
+Desktop.ini
+.DS_Store

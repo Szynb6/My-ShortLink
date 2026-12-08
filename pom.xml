@@ -24,6 +24,7 @@
         <hutool.version>5.8.27</hutool.version>
         <redisson.version>4.6.1</redisson.version>
         <ttl.version>2.14.5</ttl.version>
+        <poi.version>6.0.0</poi.version>
     </properties>
 
     <modules>

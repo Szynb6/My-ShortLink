@@ -1,5 +1,6 @@
 package com.myshortlink.admin.service.impl;
 
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.myshortlink.admin.common.biz.user.UserContext;
@@ -81,10 +82,7 @@ public class GroupServiceImpl implements GroupService {
 
     @Override
     public List<GroupResponse> listGroups() {
-        String username = requireUsername();
-        List<Group> groups = groupMapper.selectList(Wrappers.lambdaQuery(Group.class)
-                .eq(Group::getUsername, username)
-                .eq(Group::getDelFlag, 0)
+        List<Group> groups = groupMapper.selectList(ownedActiveGroups(requireUsername())
                 .orderByDesc(Group::getSortOrder, Group::getUpdateTime, Group::getId));
         if (groups.isEmpty()) {
             return List.of();
@@ -111,9 +109,16 @@ public class GroupServiceImpl implements GroupService {
     @Override
     public void deleteGroup(String gid) {
         String username = requireUsername();
-        validateGid(gid);
+        String canonicalGid = requireOwnedGroup(gid);
+        Result<Long> result = countClient.countNonDeletedByGid(canonicalGid);
+        if (result == null || !result.isSuccess() || result.getData() == null) {
+            throw new IllegalStateException("Unable to verify group short links");
+        }
+        if (result.getData() > 0) {
+            throw new IllegalArgumentException("Group still contains active or recycled short links");
+        }
         // 删除gid的时候采用软删除,设置del_flag = 1
-        updateActiveGroup(activeGroup(username, gid).set(Group::getDelFlag, 1));
+        updateActiveGroup(activeGroup(username, canonicalGid).set(Group::getDelFlag, 1));
     }
 
     @Override
@@ -140,18 +145,28 @@ public class GroupServiceImpl implements GroupService {
     }
 
     @Override
+    public List<String> listOwnedGroupIds() {
+        return groupMapper.selectList(ownedActiveGroups(requireUsername()).select(Group::getGid))
+                .stream().map(Group::getGid).toList();
+    }
+
+    @Override
     public String requireOwnedGroup(String gid) {
         String username = requireUsername();
         validateGid(gid);
-        Group group = groupMapper.selectOne(Wrappers.lambdaQuery(Group.class)
+        Group group = groupMapper.selectOne(ownedActiveGroups(username)
                 .select(Group::getGid)
-                .eq(Group::getUsername, username)
-                .eq(Group::getGid, gid)
-                .eq(Group::getDelFlag, 0));
+                .eq(Group::getGid, gid));
         if (group == null) {
             throw new IllegalArgumentException("Group not found");
         }
         return group.getGid();
+    }
+
+    private LambdaQueryWrapper<Group> ownedActiveGroups(String username) {
+        return Wrappers.lambdaQuery(Group.class)
+                .eq(Group::getUsername, username)
+                .eq(Group::getDelFlag, 0);
     }
 
     private String requireUsername() {

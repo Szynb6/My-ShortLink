@@ -12,6 +12,7 @@ public interface GroupService {
     void saveGroup(String username, String name);
 
     List<GroupResponse> listGroups();
+    List<String> listOwnedGroupIds();
 
     void updateGroup(String gid, String name);
 

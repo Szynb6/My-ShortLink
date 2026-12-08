@@ -7,7 +7,7 @@
 ## 一、当前系统架构
 
 ### 1. 模块与分层结构
-当前 Maven 工程登记了 `project`（端口 `8001`）、`admin`（端口 `8002`）与 `gateway`（端口 `8000`）三个应用。网关优先将 `/api/short-link/admin/**` 转发至 `admin`，将 `/api/short-link/**` 转发至 `project`，并通过 `TokenValidateGatewayFilterFactory` 校验 Redis 登录信息。两个目标地址当前均为直连，可通过环境变量配置。`admin` 已实现完整用户管理接口（注册、可用性查询、登录、检查登录、退出登录、脱敏/无脱敏查询、修改）。
+当前 Maven 工程登记了 `project`（端口 `8001`）、`admin`（端口 `8002`）与 `gateway`（端口 `8000`）三个应用，并在 `console-vue/` 提供基于 Vue 3 + Vite（端口 `5173`）的管理控制台前端。前端开发服务器通过 `/api` 代理转发至网关（默认 `http://127.0.0.1:8000`），网关优先将 `/api/short-link/admin/**` 转发至 `admin`，将 `/api/short-link/**` 转发至 `project`，并通过 `TokenValidateGatewayFilterFactory` 校验 Redis 登录信息。两个目标地址当前均为直连，可通过环境变量配置。`admin` 已实现完整用户管理接口（注册、可用性查询、登录、检查登录、退出登录、脱敏/无脱敏查询、修改）。
 
 ```mermaid
 flowchart LR
@@ -24,25 +24,31 @@ flowchart LR
 - **配置与存储层**：[BloomFilterConfiguration.java](file:///d:/Java/My_ShortLink/project/src/main/java/com/myshortlink/project/config/BloomFilterConfiguration.java) 配置 Redisson 客户端（`@Lazy`）与布隆过滤器（参数从 [application.yml](file:///d:/Java/My_ShortLink/project/src/main/resources/application.yml) 读取）；[ShortLinkMapper.java](file:///d:/Java/My_ShortLink/project/src/main/java/com/myshortlink/project/dao/mapper/ShortLinkMapper.java) 负责写入 `short_link` 表。
 
 > [!NOTE]
-> 回收站、统计和标题的后台聚合接口以及 `gateway` 的 Nacos 服务发现（`lb://`）尚待接入。
+> 访问统计的后台聚合接口，以及 `gateway` 的 Nacos 服务发现（`lb://`）尚待接入。
 
-分组请求经网关校验和转发，`admin` 从 `UserContext` 获取当前用户。控制器依赖 `GroupService` 接口，分组业务由 `service.impl.GroupServiceImpl` 实现。新增分组在数据库事务中锁定该用户行，检查有效分组数量并插入，`gid` 冲突时有限重试。修改、删除和排序均按用户名和有效状态限定操作范围。排序在同一事务中执行，删除保留分组记录和标识。
+分组请求经网关校验和转发，`admin` 从 `UserContext` 获取当前用户。控制器依赖 `GroupService` 接口，分组业务由 `service.impl.GroupServiceImpl` 实现。新增分组在数据库事务中锁定该用户行，检查有效分组数量并插入，`gid` 冲突时有限重试。修改、删除和排序均按用户名和有效状态限定操作范围。删除分组前通过 `ShortLinkGroupCountClient` 调用 `project` 的 `GET /internal/groups/{gid}/non-deleted-count` 校验分组下不存在正常（`status=0`）或回收站（`status=1`）短链后再软删除，避免产生后台不可见的孤儿短链。排序在同一事务中执行，删除保留分组记录和标识。
 
-`admin` 通过 OpenFeign 客户端 `ShortLinkGroupCountClient` 直连 `project`，批量查询列表中各分组的短链数。连接地址由 `SHORT_LINK_PROJECT_URI` 配置，连接超时为 3 秒，读取超时为 5 秒。计数接口 `POST /internal/groups/short-link-counts` 位于服务间网络，网关路由不匹配这个路径。现有短链表尚无启用和删除字段，计数包含对应分组下当前存储的所有短链。
+`admin` 通过 OpenFeign 客户端 `ShortLinkGroupCountClient` 直连 `project`，批量查询列表中各分组的正常状态短链数。连接地址由 `SHORT_LINK_PROJECT_URI` 配置，连接超时为 3 秒，读取超时为 5 秒。计数接口 `POST /internal/groups/short-link-counts` 位于服务间网络，网关路由不匹配这个路径。
 
 参考分组实现使用分片、Redis 分布式锁、布隆过滤器和独立的分组标识表。当前使用单表唯一约束和数据库行锁处理唯一性及并发上限。
 
-后台创建、分页和修改经网关转发到 `admin`，由 `GroupService` 按当前用户校验有效分组，`ShortLinkManagementClient` 再通过 OpenFeign 调用 `project`。创建复用 `POST /api/short-link/v1/create`，分页和修改走 `/internal/short-links/page` 和 `/internal/short-links/update`。内部路径由服务间网络访问。前端后台操作使用 `/api/short-link/admin/**`，分组归属校验由该入口提供。
+后台创建、分页和修改经网关转发到 `admin`，由 `GroupService` 按当前用户校验有效分组，`ShortLinkManagementClient` 再通过 OpenFeign 调用 `project`。创建复用 `POST /api/short-link/v1/create`，分页使用 `GET /internal/short-links/page`，后台更新 `PUT /api/short-link/admin/v1/update` 转发到 `PUT /internal/short-links/update`。内部路径由服务间网络访问。前端后台操作使用 `/api/short-link/admin/**`，分组归属校验由该入口提供。
 
-修改会校验原分组和目标分组，`project` 以原分组和短码作为 SQL 更新条件，一条语句更新 URL、分组、有效期和描述。分页按创建时间和主键倒序读取，结果包含总条数、页码、每页条数和总页数。
+批量创建入口为 `POST /api/short-link/admin/v1/create/batch`。`admin` 校验一次分组归属，再通过 OpenFeign 向 `project` 提交整批请求。`project` 校验公共参数，复用单条创建的短码生成、布隆过滤器、短码锁和缓存预热逻辑，逐条写入。成功条目和失败明细一起返回给 `admin`，由 `admin` 使用 Apache POI 生成 Excel 下载。
+
+修改会校验原分组和目标分组，`project` 以原分组、短码和正常状态作为 SQL 更新条件，一条语句更新 URL、分组、有效期和描述。普通分页按创建时间和主键倒序读取正常状态短链，结果包含总条数、页码、每页条数和总页数。
+
+回收站的写操作由 `admin` 校验当前用户是否拥有请求中的有效分组，分页由 `admin` 查询当前用户的有效分组列表。四个操作通过现有的 `ShortLinkManagementClient` 调用 `project` 的内部接口。短链移入回收站后暂停跳转，恢复时保留原业务有效期，永久删除后保留数据库记录并禁止恢复。
 
 公开短链入口 `GET /{shortUri}` 由网关直接转发到 `project`。Controller 通过 `sendRedirect()` 发出 HTTP 302，目的地为原始 URL 或 `/page/notfound`，两个分支均附带 `Cache-Control: no-store`。Tomcat 保留失效页面的相对跳转路径，浏览器继续请求同一个公开域名。完整短链由 `SHORT_LINK_PUBLIC_BASE_URL` 生成，默认 `http://127.0.0.1:8000`。
 
 跳转先读取当前 `project` 实例的 Caffeine 本地缓存，本地未命中再读取 Redis 的 `my-shortlink:redirect:<shortUri>`。两层缓存均未命中时，已完成回填的布隆过滤器可筛掉不存在的短码。可能存在的短码按短码获取 Redisson 锁，再读一次缓存，最后才通过 MySQL 的区分大小写唯一索引查询。`project` 启动时分批回填旧短码，过滤器未就绪、就绪标记丢失或跳转读取 Redis 失败时通过 MySQL 核实记录。
 
-Redis 中的有效短链缓存到到期时间，永久短链缓存 30 天，查库确认不存在或过期的短链缓存空值 30 分钟。本地缓存默认每实例最多 10,000 项，单项最多保留 2 秒，并受 Redis 剩余有效期限制。应用通过一次 Redis 脚本读取跳转值与剩余 TTL，保留 Redis 中原有的值格式。使用 `SHORT_LINK_REDIRECT_LOCAL_CACHE_MAX_SIZE` 和 `SHORT_LINK_REDIRECT_LOCAL_CACHE_TTL` 调整容量和时长。
+Redis 中带业务有效期的短链缓存到业务到期时间，永久短链缓存 30 天，查库确认不存在或过期的短链缓存空值 30 分钟。带业务有效期的短链使用 Redis 的剩余 TTL 作为本地 TTL。永久短链、空值和缺少业务到期标记的旧缓存使用默认本地 TTL（2 秒），Redis 的剩余 TTL 更短时使用较短的值。Redis Key 无过期时间时也使用默认本地 TTL。
 
-创建、修改与回源复用同一把短码锁。创建成功后预热两层缓存，修改在加锁后删除 Redis 和当前实例的本地缓存，再通过 Redis Pub/Sub 通知其他实例清理，随后写入 MySQL。其他实例的通知异步生效，通知丢失时，旧值最多保留其剩余的本地 TTL。
+跳转缓存通过 `StringRedisTemplate` 和 Lua 一次读取 URL、剩余 TTL 和业务到期标记。写入时，带业务有效期的短链将标记与 URL 一起写入，两者同时过期。旧缓存保留原有 URL，回源重建后按数据库中的业务有效期写入。模板通过 `RedissonConnectionFactory` 复用现有 Redis 客户端，与布隆过滤器、分布式锁和 Pub/Sub 使用同一连接配置。本地缓存默认每实例最多 10,000 项，可通过 `SHORT_LINK_REDIRECT_LOCAL_CACHE_MAX_SIZE` 与 `SHORT_LINK_REDIRECT_LOCAL_CACHE_TTL` 调整容量和默认 TTL。
+
+创建、修改、回收站状态变更与回源复用同一把短码锁。创建成功后预热两层缓存。修改或切换状态时，在锁内删除 Redis 中的跳转记录和业务到期标记，清理当前实例的本地缓存，通过 Redis Pub/Sub 通知其他实例后再写入 MySQL。等待锁的回源请求会在状态写入后查询 MySQL，只解析正常状态且仍在有效期内的短链。恢复时也会清理回收期间生成的空值缓存。其他实例的通知异步生效，通知丢失时，旧值最多保留其剩余的本地 TTL。永久短链默认最多保留 2 秒，带业务有效期的短链可能保留到原有缓存到期。
 
 当前数据按短码定位单表。参考项目以完整短链为键，回源先查询路由表再按分组访问主表分片，跳转还会发送 RocketMQ 访问统计消息。
 

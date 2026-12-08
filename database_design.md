@@ -38,6 +38,8 @@ erDiagram
         TINYINT valid_date_type "有效期类型"
         DATETIME valid_date "失效时间"
         VARCHAR_1024 description "描述"
+        TINYINT status "短链状态"
+        DATETIME_3 recycled_at "最近一次移入回收站的时间"
         DATETIME_3 created_at "创建时间 (毫秒精度)"
     }
 ```
@@ -54,6 +56,8 @@ erDiagram
 | `valid_date_type` | `TINYINT` | - | 是 | `0` | `validDateType` | `0` 永久有效，`1` 自定义有效期 |
 | `valid_date` | `DATETIME` | - | 否 | `NULL` | `validDate` | 失效时间按北京时间解释，永久链接存 `NULL` |
 | `description` | `VARCHAR(1024)` | `utf8mb4` | 否 | `NULL` | `description` | 可选描述，对应接口字段 `describe` |
+| `status` | `TINYINT` | - | 是 | `0` | `status` | `0` 正常，`1` 回收站，`2` 永久删除。由 `chk_short_link_status` 限制取值 |
+| `recycled_at` | `DATETIME(3)` | - | 否 | `NULL` | `recycledAt` | 移入回收站时由数据库写入，恢复时清空，永久删除后保留 |
 | `created_at` | `DATETIME(3)` | - | 是 | `CURRENT_TIMESTAMP(3)` | `createdAt` | 记录创建时间（毫秒精度）；实体标注 `FieldStrategy.NEVER`，由数据库自动填充且不可修改 |
 
 #### 索引设计
@@ -62,9 +66,11 @@ erDiagram
 | :--- | :--- | :--- | :--- |
 | `PRIMARY` | 主键索引 | `id` | 聚簇索引，保证行记录唯一标识 |
 | `uk_short_link_short_uri` | 唯一索引 | `short_uri` | 保证短码全局唯一，并在并发冲突或布隆过滤器未命中历史数据时触发 `DuplicateKeyException` 兜底 |
-| `idx_short_link_gid_created_at_id` | 联合索引 | `gid, created_at, id` | V3 替换 V2 的单列 `gid` 索引，支持分组计数和按创建时间、主键排序分页 |
+| `idx_short_link_gid_status_created_at_id` | 联合索引 | `gid, status, created_at, id` | V4 替换 V3 的分组分页索引，支持按分组和状态筛选，以及正常短链的计数和分页 |
 
 V3 为已有短链填入默认创建类型和永久有效标记，保留原短码、目标 URL、分组和创建时间。修改时用原分组和短码共同限定更新范围，移动分组时更新同一行。
+
+V4 为已有短链设置正常状态，保留原业务有效期。回收站按分组和状态筛选，按 `recycled_at, id` 升序返回。永久删除使用状态 `2` 保留记录，`short_uri` 唯一索引继续占用该短码。
 
 ---
 
@@ -75,6 +81,5 @@ V3 为已有短链填入默认创建类型和永久有效标记，保留原短�
    - MySQL 默认的 `utf8mb4_general_ci` / `utf8mb4_0900_ai_ci` 不区分大小写，若直接用于 `short_uri` 会把大小写不同的短码判定为唯一索引冲突；使用 `ascii_bin` 既节省存储空间，又严格按二进制编码区分大小写。
 2. **`short_uri` 长度预留**：
    - 当前表结构为 `VARCHAR(8)`，业务层生成固定 **6 位** Base62 随机短码，兼容未来扩展到 7~8 位短码。
-3. **当前尚未引入的字段/表（后续通过新增 Flyway 版本脚本演进）**：
-   - 短链启用和删除相关字段 `enable_status`、`del_flag`、`del_time`、`update_time` 等。完整短链由配置的公开地址和 `short_uri` 组成；
-   - 后续业务表：短链访问监控统计表及分表策略（如按 `gid` 分片）。
+3. 完整短链由配置的公开地址和 `short_uri` 组成。当前使用 `status` 表示短链生命周期，参考项目通过 `enable_status`、`del_flag` 和 `del_time` 组合表示状态。
+4. 短链访问监控统计表及分表策略待后续演进。
